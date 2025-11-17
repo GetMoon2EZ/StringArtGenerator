@@ -20,8 +20,18 @@ DEFAULT_CANVAS_WIDTH = 600
 DEFAULT_NAIL_DISPOSITION = NailDisposition.CIRCLE
 DEFAULT_THREAD_OPACITY = 10
 
-DEFAULT_CANVAS_BG_COLOR = 255
-DEFAULT_CANVAS_NAIL_COLOR = 0
+WHITE = 255
+BLACK = 0
+DEFAULT_CANVAS_BG_COLOR = WHITE
+DEFAULT_CANVAS_NAIL_COLOR = BLACK
+
+class Pixel:
+    x: int
+    y: int
+
+    def __init__(self, x: int, y: int):
+        self.x = x
+        self.y = y
 
 class Coordinates:
     x: float
@@ -37,21 +47,91 @@ class Coordinates:
     def __hash__(self):
         return hash((self.x, self.y))
 
-class PixelLine:
-    pixels: [Coordinates]
-    start_pixel: Coordinates
-    end_pixel: Coordinates
+class GrayPixel(Pixel):
+    color: int
 
-    def __init__(self, start_pixel: Coordinates, end_pixel: Coordinates):
-        self.start_pixel = start_pixel
-        self.end_pixel = end_pixel
-        self.pixels = self.__calculate_pixels()
+    def __init__(self, x: int, y: int, color: int):
+        super().__init__(x, y)
+        self.setColor(color)
 
-    def __hash__(self):
-        return hash((self.start_pixel, self.end_pixel))
+    def setColor(self, color: int):
+        self.color = color
 
-    @staticmethod
-    def get_pixels_on_line(start_coords: Coordinates, end_coords: Coordinates) -> [Coordinates]:
+    def getColor(self) -> int:
+        return self.color
+
+    def __repr__(self) -> str:
+        return f"({self.x}, {self.y}) => {self.color}"
+
+class StringArtImage:
+    width: int
+    height: int
+    thread_color = int
+    nails: [Coordinates]
+    _nail_count: int
+    _nail_disposition: NailDisposition
+    _lines: {(Coordinates, Coordinates): [GrayPixel]}
+    _pixel_to_lines: {GrayPixel: [[GrayPixel]]}
+
+    def __init__(self, source_image: Image, nail_count: int, nail_disposition: NailDisposition, nail_color, thread_color: int = WHITE):
+        # Convert to grayscale
+        self.image = source_image.convert('L')
+        self.width = self.image.width
+        self.height = self.image.height
+        self.pixels = [GrayPixel(x, y, self.image.getpixel((x, y))) for y in range(self.image.height) for x in range(self.image.width)]
+        self._nail_count = nail_count
+        self._nail_disposition = nail_disposition
+        self._pixel_to_lines = {}
+        self.thread_color = thread_color
+
+        self.nails = self.__calculateNails()
+        for nail in self.nails:
+            self.setPixel(int(round(nail.x)), int(round(nail.y)), nail_color)
+
+        self._lines = {}
+
+    def render(self):
+        img = Image.new('L', (self.width, self.height))
+        img.putdata([pixel.getColor() for pixel in self.pixels])
+        img.show()
+
+    def show(self):
+        self.image.show()
+
+    def getNailCount(self) -> int:
+        return self._nail_count
+
+    def getNailDisposition(self) -> NailDisposition:
+        return self._nail_disposition
+
+    def setPixel(self, x: int, y: int, color: int):
+        pixel = self.getPixel(x, y)
+        pixel.setColor(color)
+
+        if color == self.thread_color:
+            # Remove this pixel from further calculations
+            for line_coords in self._pixel_to_lines.get(pixel, []):
+                try:
+                    self._lines.get(line_coords, None).remove(pixel)
+                except ValueError:
+                    pass
+
+    def getPixel(self, x: int, y: int) -> GrayPixel:
+        return self.pixels[x + y * self.width]
+
+    def calculateLineDarkness(self, line: [GrayPixel]) -> int:
+        darkness = 0
+        for pixel in line:
+            darkness += 255 - pixel.getColor()
+
+        return darkness
+
+    def getPixelsBetweenPoints(self, start_coords: Coordinates, end_coords: Coordinates) -> [GrayPixel]:
+        pixels = self._lines.get((start_coords, end_coords), None)
+        if pixels is not None:
+            return pixels
+        pixels = set()
+
         # Find all the pixels in the image that intersect with the line that goes from start_coords to end_coords
         dx = end_coords.x - start_coords.x
         dy = end_coords.y - start_coords.y
@@ -68,92 +148,28 @@ class PixelLine:
         x = start_coords.x
         y = start_coords.y
 
-        pixels = []
         for _ in range(steps + 1):
-            pixels.append(Coordinates(round(x), round(y)))
+            pixel = self.getPixel(int(round(x)), int(round(y)))
+            pixels.add(pixel)
             x += x_inc
             y += y_inc
 
+        pixels = list(pixels)
+
+        self.__addToCache(start_coords, end_coords, pixels)
         return pixels
 
-    def __calculate_pixels(self) -> [Coordinates]:
-        return PixelLine.get_pixels_on_line(self.start_pixel, self.end_pixel)
-
-class StringArtImage:
-    image: Image
-    nails: [Coordinates]
-    _nail_count: int
-    _nail_disposition: NailDisposition
-    _lines: {(Coordinates, Coordinates): PixelLine}
-    _lines_init: bool
-
-    def __init__(self, source_image: Image, nail_count: int, nail_disposition: NailDisposition, nail_color):
-        # Convert to grayscale
-        self.image = source_image.convert('L')
-        self._nail_count = nail_count
-        self._nail_disposition = nail_disposition
-
-        self.nails = self.__calculate_nails()
-        for nail in self.nails:
-            self.setPixel(round(nail.x), round(nail.y), nail_color)
-
-        self._lines = {}
-
-    def show(self):
-        self.image.show()
-
-    def getNailCount(self) -> int:
-        return self._nail_count
-
-    def getNailDisposition(self) -> NailDisposition:
-        return self._nail_disposition
-
-    def getLine(self, start_point: Coordinates, end_point: Coordinates) -> PixelLine:
-        if not self._lines:
-            # Initialize the cache
-            self.__calculate_lines()
-
-        line = self._lines.get((start_point, end_point), None)
-        if line is None:
-            # Not in cache
-            if start_point != end_point:
-                logging.warning(f"Line from {start_point} to {end_point} is not in cache !")
-            line = PixelLine(start_point, end_point)
-        return line
-
-    def getPixel(self, pixel_x: int, pixel_y: int):
-        return self.image.getpixel((pixel_x, pixel_y))
-
-    def setPixel(self, pixel_x: int, pixel_y: int, color):
-        self.image.putpixel((pixel_x, pixel_y), color)
-
-    def calculate_line_darkness(self, line: PixelLine) -> int:
-        darkness = 0
-        for pixel in line.pixels:
-            darkness += 255 - self.image.getpixel((pixel.x, pixel.y))
-
-        return darkness
-
-    def __calculate_lines(self):
-        logging.debug("Calculating lines between nails")
-        self._lines = {}
-        for (start_nail, start_coords) in enumerate(self.nails):
-            for end_nail in range(start_nail + 1, len(self.nails)):
-                end_coords = self.nails[end_nail]
-                self._lines[(start_coords, end_coords)] = PixelLine(start_coords, end_coords)
-                self._lines[(end_coords, start_coords)] = self._lines[(start_coords, end_coords)]
-
-    def __calculate_nails(self) -> [Coordinates]:
+    def __calculateNails(self) -> [Coordinates]:
         match self._nail_disposition:
             case NailDisposition.CIRCLE:
-                return self.__calculate_nails_circle()
+                return self.__calculateNailsCircle()
             case NailDisposition.SQUARE:
-                return self.__calculate_nails_square()
+                return self.__calculateNailsSquare()
             case _:
                 logging.critical("Invalid nail disposition")
                 sys.exit(1)
 
-    def __calculate_nails_circle(self) -> [Coordinates]:
+    def __calculateNailsCircle(self) -> [Coordinates]:
         if self.image.width != self.image.height:
             logging.critical(f"Circle nails disposition is only possible square image !")
             sys.exit(1)
@@ -178,7 +194,7 @@ class StringArtImage:
             nail_coords.append(Coordinates(current_nail_x, current_nail_y))
         return nail_coords
 
-    def __calculate_nails_square(self) -> [Coordinates]:
+    def __calculateNailsSquare(self) -> [Coordinates]:
         nail_coords = [Coordinates(0, 0) for _ in range(self._nail_count)]
 
         nails_per_side = self._nail_count / 4
@@ -204,12 +220,23 @@ class StringArtImage:
 
         return nail_coords
 
+    def __addToCache(self, start_coords: Coordinates, end_coords: Coordinates, pixels: [GrayPixel]):
+        # Remove pixels that are at thread color to avoid useless loops
+        pixels = list(filter(lambda px: px.getColor() != self.thread_color, pixels))
+
+        # Cache the pixels of this line to avoid future calculations
+        self._lines[(start_coords, end_coords)] = pixels
+
+        for pixel in pixels:
+            lines_with_pixel = self._pixel_to_lines.get(pixel, [])
+            lines_with_pixel.append((start_coords, end_coords))
+            self._pixel_to_lines[pixel] = lines_with_pixel
 
 class StringArtCanvas(StringArtImage):
     def __init__(self, nail_count: int, nail_disposition: NailDisposition, px_width: int, px_height: int, bg_color, nail_color):
         # Create an image with the nails
         self.image = Image.new("L", (px_width, px_height), bg_color)
-        super().__init__(self.image, nail_count, nail_disposition, nail_color)
+        super().__init__(self.image, nail_count, nail_disposition, nail_color, BLACK)
 
 class StringArtGenerator:
     source_image_path: str
@@ -255,14 +282,14 @@ class StringArtGenerator:
             nail_color,
         )
 
-    def show_canvas(self):
-        self.canvas.show()
+    def showCanvas(self):
+        self.canvas.render()
 
-    def show_source_image(self):
+    def showSourceImage(self):
         Image.open(self.source_image_path).show()
 
-    def show_work_image(self):
-        self.work_image.show()
+    def showWorkImage(self):
+        self.work_image.render()
 
     def generate(self):
         start = self.__get_starting_nail()
@@ -275,8 +302,8 @@ class StringArtGenerator:
             max_darkness = 0
             end = start
             for end_nail in range(self.nail_count):
-                line = self.work_image.getLine(self.work_image.nails[start], self.work_image.nails[end_nail])
-                line_darkness = self.work_image.calculate_line_darkness(line)
+                line = self.work_image.getPixelsBetweenPoints(self.work_image.nails[start], self.work_image.nails[end_nail])
+                line_darkness = self.work_image.calculateLineDarkness(line)
                 if max_darkness < line_darkness:
                     max_darkness = line_darkness
                     darkest_line = line
@@ -286,13 +313,13 @@ class StringArtGenerator:
                 logging.info(f"Exiting after {n_line} lines, we are done")
                 break
 
-            for pixel in darkest_line.pixels:
-                val = self.work_image.getPixel(pixel.x, pixel.y)
+            for pixel in darkest_line:
+                val = pixel.getColor()
                 self.work_image.setPixel(pixel.x, pixel.y, min(val + self.thread_opacity, 255))
 
-            canvas_line = self.canvas.getLine(self.canvas.nails[start], self.canvas.nails[end])
-            for pixel in canvas_line.pixels:
-                val = self.canvas.getPixel(pixel.x, pixel.y)
+            canvas_line = self.canvas.getPixelsBetweenPoints(self.canvas.nails[start], self.canvas.nails[end])
+            for pixel in canvas_line:
+                val = pixel.getColor()
                 self.canvas.setPixel(pixel.x, pixel.y, max(val - self.thread_opacity, 0))
             start = end
 
@@ -309,8 +336,8 @@ class StringArtGenerator:
             for end_nail in range(start_nail + 1, self.work_image.getNailCount()):
                 end_coords = self.work_image.nails[end_nail]
 
-                line = self.work_image.getLine(start_coords, end_coords)
-                line_darkness = self.work_image.calculate_line_darkness(line)
+                line = self.work_image.getPixelsBetweenPoints(start_coords, end_coords)
+                line_darkness = self.work_image.calculateLineDarkness(line)
                 if max_darkness < line_darkness:
                     max_darkness = line_darkness
                     start = start_nail
@@ -361,10 +388,10 @@ def main() -> int:
         canvas_bg_color = DEFAULT_CANVAS_BG_COLOR,
     )
 
-    solver.show_source_image()
+    solver.showSourceImage()
     solver.generate()
-    solver.show_canvas()
-    solver.show_work_image()
+    solver.showCanvas()
+    solver.showWorkImage()
 
     return 0
 
